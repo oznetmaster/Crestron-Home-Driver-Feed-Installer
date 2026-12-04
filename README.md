@@ -19,6 +19,7 @@ Crestron and Crestron Home are trademarks or registered trademarks of Crestron E
 Crestron Home Driver Feed Installer helps you:
 
 - search a NuGet feed for Crestron Home driver packages
+- opt in to prerelease packages with **Include prerelease**
 - filter results to packages that match the v1 publishing standard
 - inspect package metadata before use
 - cache downloaded packages locally
@@ -65,6 +66,14 @@ Crestron Home Driver Feed Installer helps you:
 5. Search for a driver package.
 6. Inspect and cache the package.
 7. Select a processor and upload the staged driver package.
+
+### Install a prerelease
+
+1. In **NuGet feed**, select **Include prerelease**, then search for the driver or paste its package ID. Search shows the newest listed stable and prerelease versions available for each matching package.
+2. Select the row whose version ends in a prerelease suffix such as `-beta.3`. Inspect the **Manifest** and **README** tabs for the package identity, supported firmware, and installation instructions.
+3. Select the target processor and upload the staged package. Complete device installation or update in Configure Pro.
+
+The checkbox starts off each time the Windows installer opens and also controls update checks. The cache keeps the newest downloaded stable and prerelease versions separately.
 
 ### Option 2: run a published executable directly
 

@@ -8,6 +8,7 @@ using NuGet.Packaging.Core;
 using NuGet.Protocol;
 using NuGet.Protocol.Core.Types;
 using NuGet.Versioning;
+using System.IO.Compression;
 
 using CrestronHomeDriverFeedInstaller.Core.Abstractions;
 using CrestronHomeDriverFeedInstaller.Core.Models;
@@ -20,11 +21,11 @@ public sealed class NuGetPackageService : INuGetPackageService
 	private const int SEARCH_PAGE_SIZE = 50;
 	private const int MAX_SEARCH_PAGES = 5;
 
-	public async Task<IReadOnlyList<PackageSearchResult>> SearchPackagesAsync (string feedUrl, string searchTerm, int take, bool onlyV1Compliant, CancellationToken cancellationToken = default)
+	public async Task<IReadOnlyList<PackageSearchResult>> SearchPackagesAsync (string feedUrl, string searchTerm, int take, bool onlyV1Compliant, CancellationToken cancellationToken = default, bool includePrerelease = false)
 		{
 		var repository = CreateRepository (feedUrl);
 		var searchResource = await repository.GetResourceAsync<PackageSearchResource> (cancellationToken);
-		var filter = new SearchFilter (includePrerelease: false);
+		var filter = new SearchFilter (includePrerelease);
 
 		var acceptedResults = new List<PackageSearchResult> ();
 		var seenPackages = new HashSet<string> (StringComparer.OrdinalIgnoreCase);
@@ -43,88 +44,65 @@ public sealed class NuGetPackageService : INuGetPackageService
 				{
 				cancellationToken.ThrowIfCancellationRequested ();
 
-				var packageKey = $"{metadata.Identity.Id}|{metadata.Identity.Version.ToNormalizedString ()}";
-				if (!seenPackages.Add (packageKey))
+				var versions = await GetSearchVersionsAsync (metadata, includePrerelease, cancellationToken);
+				foreach (var version in versions)
 					{
-					continue;
-					}
+					var normalizedVersion = version.ToNormalizedString ();
+					if (!seenPackages.Add ($"{metadata.Identity.Id}|{normalizedVersion}"))
+						{
+						continue;
+						}
 
-				var tags = SplitTags (metadata.Tags);
-				var hasRequiredMetadata = HasRequiredMetadata (tags);
+					var compliant = HasRequiredMetadata (SplitTags (metadata.Tags)) &&
+						await IsV1CompliantPackageAsync (feedUrl, metadata.Identity.Id, normalizedVersion, cancellationToken);
+					if (onlyV1Compliant && !compliant)
+						{
+						continue;
+						}
 
-				var result = new PackageSearchResult
-					{
-					Id = metadata.Identity.Id,
-					Version = metadata.Identity.Version.ToNormalizedString (),
-					Description = metadata.Description ?? string.Empty,
-					Authors = metadata.Authors ?? string.Empty,
-					DownloadCount = metadata.DownloadCount,
-					HasPackageTypes = false,
-					IsV1Compliant = false
-					};
-
-				if (!onlyV1Compliant)
-					{
 					acceptedResults.Add (new PackageSearchResult
 						{
-						Id = result.Id,
-						Version = result.Version,
-						Description = result.Description,
-						Authors = result.Authors,
-						DownloadCount = result.DownloadCount,
-						HasPackageTypes = result.HasPackageTypes,
-						IsV1Compliant = hasRequiredMetadata && await IsV1CompliantPackageAsync (feedUrl, metadata.Identity.Id, metadata.Identity.Version.ToNormalizedString (), cancellationToken)
+						Id = metadata.Identity.Id,
+						Version = normalizedVersion,
+						Description = metadata.Description ?? string.Empty,
+						Authors = metadata.Authors ?? string.Empty,
+						DownloadCount = metadata.DownloadCount,
+						HasPackageTypes = false,
+						IsV1Compliant = compliant
 						});
-
 					if (acceptedResults.Count >= candidateLimit)
 						{
 						return acceptedResults
 							.OrderBy (searchResult => searchResult.Id)
+							.ThenByDescending (searchResult => NuGetVersion.Parse (searchResult.Version))
 							.Take (take)
 							.ToArray ();
 						}
-
-					continue;
 					}
-
-				if (!hasRequiredMetadata)
-					{
-					continue;
-					}
-
-				if (!await IsV1CompliantPackageAsync (feedUrl, metadata.Identity.Id, metadata.Identity.Version.ToNormalizedString (), cancellationToken))
-					{
-					continue;
-					}
-
-				acceptedResults.Add (new PackageSearchResult
-					{
-					Id = result.Id,
-					Version = result.Version,
-					Description = result.Description,
-					Authors = result.Authors,
-					DownloadCount = result.DownloadCount,
-					HasPackageTypes = result.HasPackageTypes,
-					IsV1Compliant = true
-					});
-
-				if (acceptedResults.Count >= take)
-					{
-					return acceptedResults
-						.OrderBy (searchResult => searchResult.Id)
-						.ToArray ();
-					}
-				}
-
-			if (page.Length < SEARCH_PAGE_SIZE)
-				{
-				continue;
 				}
 			}
 
 		return acceptedResults
 			.OrderBy (searchResult => searchResult.Id)
+			.ThenByDescending (searchResult => NuGetVersion.Parse (searchResult.Version))
 			.Take (take)
+			.ToArray ();
+		}
+
+	private static async Task<IReadOnlyList<NuGetVersion>> GetSearchVersionsAsync (IPackageSearchMetadata metadata, bool includePrerelease, CancellationToken cancellationToken)
+		{
+		if (!includePrerelease)
+			{
+			return metadata.Identity.Version.IsPrerelease ? [] : [metadata.Identity.Version];
+			}
+
+		// The search response represents the latest version, and can carry both tracks in its version list.
+		var versions = await metadata.GetVersionsAsync ().WaitAsync (cancellationToken);
+		return versions.Select (version => version.Version)
+			.Append (metadata.Identity.Version)
+			.GroupBy (version => version.IsPrerelease)
+			.Select (track => track.Max ()!)
+			.OrderDescending ()
 			.ToArray ();
 		}
 
@@ -142,8 +120,8 @@ public sealed class NuGetPackageService : INuGetPackageService
 		var repository = CreateRepository (feedUrl);
 		var downloadResource = await repository.GetResourceAsync<DownloadResource> (cancellationToken);
 		var packageIdentity = new PackageIdentity (packageId, NuGetVersion.Parse (version));
-		var cache = new SourceCacheContext ();
-		var result = await downloadResource.GetDownloadResourceResultAsync (
+		using var cache = new SourceCacheContext ();
+		using var result = await downloadResource.GetDownloadResourceResultAsync (
 			 packageIdentity,
 			 new PackageDownloadContext (cache),
 			 SettingsUtility.GetGlobalPackagesFolder (Settings.LoadDefaultSettings (root: null)),
@@ -155,28 +133,46 @@ public sealed class NuGetPackageService : INuGetPackageService
 			throw new InvalidOperationException ($"Package '{packageId} {version}' could not be downloaded from '{feedUrl}'.");
 			}
 
-		await using var sourceStream = result.PackageStream;
-		await using var targetStream = File.Create (packagePath);
-		await sourceStream.CopyToAsync (targetStream, cancellationToken);
-		await targetStream.FlushAsync (cancellationToken);
-		NormalizeCachedPackageVersions (cacheDirectory, extractedDirectory: null, packageId);
+		var temporaryPath = packagePath + "." + Guid.NewGuid ().ToString ("N") + ".tmp";
+		try
+			{
+			await using (var targetStream = File.Create (temporaryPath))
+				{
+				await result.PackageStream.CopyToAsync (targetStream, cancellationToken);
+				await targetStream.FlushAsync (cancellationToken);
+				}
 
-		return packagePath;
+			try
+				{
+				File.Move (temporaryPath, packagePath);
+				}
+			catch (IOException) when (File.Exists (packagePath))
+				{
+				// Another download completed before this one.
+				}
+
+			return packagePath;
+			}
+		finally
+			{
+			File.Delete (temporaryPath);
+			}
 		}
 
-	public async Task<string?> GetLatestVersionAsync (string feedUrl, string packageId, CancellationToken cancellationToken = default)
+	public async Task<string?> GetLatestVersionAsync (string feedUrl, string packageId, CancellationToken cancellationToken = default, bool includePrerelease = false)
 		{
 		var repository = CreateRepository (feedUrl);
 		var metadataResource = await repository.GetResourceAsync<PackageMetadataResource> (cancellationToken);
-		var cache = new SourceCacheContext
+		using var cache = new SourceCacheContext
 			{
 			NoCache = true,
 			DirectDownload = true,
 			RefreshMemoryCache = true
 			};
-		var metadata = (await metadataResource.GetMetadataAsync (packageId, includePrerelease: false, includeUnlisted: false, cache, NullLogger.Instance, cancellationToken)).ToArray ();
+		var metadata = await metadataResource.GetMetadataAsync (packageId, includePrerelease, includeUnlisted: false, cache, NullLogger.Instance, cancellationToken);
 		var latestVersion = metadata
 			.Select (item => item.Identity.Version)
+			.Where (version => includePrerelease || !version.IsPrerelease)
 			.OrderByDescending (version => version)
 			.FirstOrDefault ()?
 			.ToNormalizedString ();
@@ -187,12 +183,13 @@ public sealed class NuGetPackageService : INuGetPackageService
 			}
 
 		var searchResource = await repository.GetResourceAsync<PackageSearchResource> (cancellationToken);
-		var searchResults = (await searchResource.SearchAsync (packageId, new SearchFilter (includePrerelease: false), 0, SEARCH_PAGE_SIZE, NullLogger.Instance, cancellationToken))
+		var searchResults = (await searchResource.SearchAsync (packageId, new SearchFilter (includePrerelease), 0, SEARCH_PAGE_SIZE, NullLogger.Instance, cancellationToken))
 			.Where (result => string.Equals (result.Identity.Id, packageId, StringComparison.OrdinalIgnoreCase))
 			.ToArray ();
 
 		return searchResults
 			.Select (result => result.Identity.Version)
+			.Where (version => includePrerelease || !version.IsPrerelease)
 			.OrderByDescending (version => version)
 			.FirstOrDefault ()?
 			.ToNormalizedString ();
@@ -241,7 +238,7 @@ public sealed class NuGetPackageService : INuGetPackageService
 		return Task.FromResult<IReadOnlyList<CachedPackageInfo>> (
 			cachedPackages
 				.OrderBy (cachedPackage => cachedPackage.PackageId)
-				.ThenByDescending (cachedPackage => cachedPackage.Version)
+				.ThenByDescending (cachedPackage => NuGetVersion.Parse (cachedPackage.Version))
 				.ToArray ());
 		}
 
@@ -286,17 +283,14 @@ public sealed class NuGetPackageService : INuGetPackageService
 				}
 			}
 
-		foreach (var duplicateGroup in cachedPackages
-			.GroupBy (cachedPackage => cachedPackage.PackageId, StringComparer.OrdinalIgnoreCase)
-			.Where (group => group.Count () > 1))
+		foreach (var packageGroup in cachedPackages.GroupBy (cachedPackage => cachedPackage.PackageId, StringComparer.OrdinalIgnoreCase))
 			{
-			var packageToKeep = duplicateGroup
-				.OrderByDescending (cachedPackage => NuGetVersion.Parse (cachedPackage.Version))
-				.First ();
-
-			foreach (var packageToDelete in duplicateGroup.Where (cachedPackage => !ReferenceEquals (cachedPackage, packageToKeep)))
+			foreach (var track in packageGroup.GroupBy (package => NuGetVersion.Parse (package.Version).IsPrerelease))
 				{
-				DeleteCachedPackageArtifacts (packageToDelete.PackageArchivePath, packageToDelete.ExtractedDriverPackagePath);
+				foreach (var packageToDelete in track.OrderByDescending (package => NuGetVersion.Parse (package.Version)).Skip (1))
+					{
+					DeleteCachedPackageArtifacts (packageToDelete.PackageArchivePath, packageToDelete.ExtractedDriverPackagePath);
+					}
 				}
 			}
 		}
@@ -351,13 +345,15 @@ public sealed class NuGetPackageService : INuGetPackageService
 		Directory.CreateDirectory (tempRoot);
 
 		var packagePath = await DownloadPackageAsync (feedUrl, packageId, version, tempRoot, cancellationToken);
-		using var packageArchiveReader = new PackageArchiveReader (packagePath);
-		var packageFiles = (await packageArchiveReader.GetFilesAsync (cancellationToken)).ToArray ();
-		var rootPkgFiles = packageFiles.Where (file => !file.Contains ('/') && file.EndsWith (".pkg", StringComparison.OrdinalIgnoreCase)).ToArray ();
-		var hasManifest = packageFiles.Any (file => string.Equals (file, "crestron-driver-package.json", StringComparison.OrdinalIgnoreCase));
-		var hasLibDll = packageFiles.Any (file => file.StartsWith ("lib/", StringComparison.OrdinalIgnoreCase) && file.EndsWith (".dll", StringComparison.OrdinalIgnoreCase));
-
-		return rootPkgFiles.Length == 1 && hasManifest && !hasLibDll;
+		try
+			{
+			using var archive = ZipFile.OpenRead (packagePath);
+			return PackageInspectionService.ReadManifest (archive, packageId, version) is not null;
+			}
+		catch (InvalidDataException)
+			{
+			return false;
+			}
 		}
 
 	private static ISet<string> SplitTags (string? tags)

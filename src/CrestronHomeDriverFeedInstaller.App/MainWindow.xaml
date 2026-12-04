@@ -55,7 +55,10 @@
                 <TextBox Grid.Column="1" Grid.ColumnSpan="2" Margin="8,0,0,0" Text="{Binding FeedUrl, UpdateSourceTrigger=PropertyChanged}" ToolTip="NuGet feed URL used for package search and download." />
                 <TextBox Grid.Row="1" Grid.Column="1" Margin="8,8,8,0" Text="{Binding SearchTerm, UpdateSourceTrigger=PropertyChanged}" ToolTip="Package ID or text to search for in the configured feed." />
                 <Button Grid.Row="1" Grid.Column="2" Margin="0,8,0,0" Padding="12,4" Command="{Binding SearchCommand}" Content="Search" ToolTip="Search the configured feed for matching packages." />
-                <CheckBox Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="8,8,0,0" IsChecked="{Binding OnlyV1CompliantPackages}" Content="Only search for v1 compliant packages" ToolTip="Limit results to packages that match the v1 driver package requirements." />
+                <StackPanel Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="8,8,0,0">
+                    <CheckBox IsChecked="{Binding IncludePrerelease}" Content="Include prerelease" ToolTip="Include beta and release candidate versions in feed searches and update checks." />
+                    <CheckBox Margin="0,4,0,0" IsChecked="{Binding OnlyV1CompliantPackages}" Content="Only compliant driver packages" ToolTip="Require NuGet publishing standard v1 packages. This applies to both V1 and Entity V2 drivers." />
+                </StackPanel>
             </Grid>
         </GroupBox>
 

@@ -40,6 +40,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 	private string password = string.Empty;
 	private bool rememberCredentials = true;
 	private bool onlyV1CompliantPackages = true;
+	private bool includePrerelease;
+	private bool hasSearched;
 	private bool isStatusError;
 	private bool showDiscoveryDiagnostics;
 	private string statusMessage = "Ready.";
@@ -316,6 +318,18 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 		set => SetProperty (ref onlyV1CompliantPackages, value);
 		}
 
+	public bool IncludePrerelease
+		{
+		get => includePrerelease;
+		set
+			{
+			if (SetProperty (ref includePrerelease, value) && hasSearched && SearchCommand.CanExecute (null))
+				{
+				SearchCommand.Execute (null);
+				}
+			}
+		}
+
 	public bool ShowDiscoveryDiagnostics
 		{
 		get => showDiscoveryDiagnostics;
@@ -410,6 +424,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
 	private async Task SearchAsync ()
 		{
+		hasSearched = true;
 		StatusMessage = onlyV1CompliantPackages
 			 ? "Searching feed for v1-compliant driver packages..."
 			 : "Searching feed...";
@@ -424,13 +439,28 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 		StagedDriverPackagePath = "No package has been staged yet.";
 		InstallCommand.RaiseCanExecuteChanged ();
 
-		var results = await nugetPackageService.SearchPackagesAsync (FeedUrl, SearchTerm, 30, onlyV1CompliantPackages);
+		IReadOnlyList<PackageSearchResult> results;
+		bool include;
+		try
+			{
+			do
+				{
+				include = IncludePrerelease;
+				results = await nugetPackageService.SearchPackagesAsync (FeedUrl, SearchTerm, 30, onlyV1CompliantPackages, includePrerelease: include);
+				await RefreshCachedPackagesAsync ();
+				}
+			while (include != IncludePrerelease);
+			}
+		catch (Exception exception)
+			{
+			SetStatus ($"Feed search failed: {exception.Message}", isError: true);
+			return;
+			}
+
 		foreach (var result in results)
 			{
 			SearchResults.Add (new PackageSearchResultViewModel (result));
 			}
-
-		await RefreshCachedPackagesAsync ();
 
 		StatusMessage = onlyV1CompliantPackages
 			 ? $"Found {SearchResults.Count} v1-compliant package(s)."
@@ -483,6 +513,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 		]);
 
 		var driverPackage = await InspectCachedPackageAsync (cachedPackage);
+		if (driverPackage is null)
+			{
+			return;
+			}
 		CrestronDriverPackageJsonContent = driverPackage.CrestronDriverPackageJsonContent;
 		ReadmeContent = driverPackage.ReadmeContent;
 		PackageEntries = string.Join (Environment.NewLine, driverPackage.Entries);
@@ -510,6 +544,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 			}
 
 		DriverPackageInfo? lastInspectedPackage = null;
+		selectedDriverPackage = null;
+		InstallCommand.RaiseCanExecuteChanged ();
 
 		for (var index = 0; index < packagesToInspect.Length; index++)
 			{
@@ -523,15 +559,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 				? "Inspecting package contents..."
 				: $"Inspecting package {index + 1} of {packagesToInspect.Length}: {package.Id}...";
 			var extractDirectory = Path.Combine (cacheDirectory, "Extracted", package.Id, package.Version);
-			lastInspectedPackage = await packageInspectionService.InspectPackageAsync (package.Id, package.Version, packagePath, extractDirectory);
+			lastInspectedPackage = await TryInspectPackageAsync (package.Id, package.Version, packagePath, extractDirectory);
+			if (lastInspectedPackage is null)
+				{
+				return;
+				}
 			}
 
-		if (lastInspectedPackage is null)
-			{
-			return;
-			}
-
-		selectedDriverPackage = lastInspectedPackage;
+		selectedDriverPackage = lastInspectedPackage!;
 		CrestronDriverPackageJsonContent = selectedDriverPackage.CrestronDriverPackageJsonContent;
 		ReadmeContent = selectedDriverPackage.ReadmeContent;
 		PackageEntries = string.Join (Environment.NewLine, selectedDriverPackage.Entries);
@@ -545,6 +580,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
 	private async Task UseSelectedCachedPackagesAsync ()
 		{
+		selectedDriverPackage = null;
+		InstallCommand.RaiseCanExecuteChanged ();
 		var selectedPackages = SelectedCachedPackages.ToArray ();
 		if (selectedPackages.Length == 0)
 			{
@@ -553,6 +590,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
 		var selectedCachedPackageInfo = selectedPackages[0];
 		selectedDriverPackage = await InspectCachedPackageAsync (selectedCachedPackageInfo);
+		if (selectedDriverPackage is null)
+			{
+			return;
+			}
 		CrestronDriverPackageJsonContent = selectedDriverPackage.CrestronDriverPackageJsonContent;
 		ReadmeContent = selectedDriverPackage.ReadmeContent;
 		PackageEntries = string.Join (Environment.NewLine, selectedDriverPackage.Entries);
@@ -603,12 +644,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 			return;
 			}
 
+		var include = IncludePrerelease;
 		var packagesToUpdate = new List<(CachedPackageInfoViewModel Package, string LatestVersion)> ();
 		foreach (var cachedPackage in selectedPackages)
 			{
 			try
 				{
-				var latestVersion = await nugetPackageService.GetLatestVersionAsync (FeedUrl, cachedPackage.PackageId);
+				var latestVersion = await nugetPackageService.GetLatestVersionAsync (FeedUrl, cachedPackage.PackageId, includePrerelease: include);
 				if (IsNewerVersionAvailable (cachedPackage.Version, latestVersion) && !string.IsNullOrWhiteSpace (latestVersion))
 					{
 					packagesToUpdate.Add ((cachedPackage, latestVersion));
@@ -633,7 +675,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 				? $"Updating cached package {cachedPackage.DisplayLabel}..."
 				: $"Updating cached package {index + 1} of {packagesToUpdate.Count}: {cachedPackage.DisplayLabel}...";
 
-			await nugetPackageService.DeleteCachedPackageAsync (cachedPackage.Model);
 			await nugetPackageService.DownloadPackageAsync (FeedUrl, cachedPackage.PackageId, packageToUpdate.LatestVersion, cacheDirectory);
 			}
 
@@ -879,11 +920,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
 	private async Task FlagCachedPackagesWithNewerVersionsAsync (IReadOnlyList<CachedPackageInfo> cachedPackages)
 		{
+		var include = IncludePrerelease;
 		foreach (var cachedPackage in cachedPackages)
 			{
 			try
 				{
-				var latestVersion = await nugetPackageService.GetLatestVersionAsync (FeedUrl, cachedPackage.PackageId);
+				var latestVersion = await nugetPackageService.GetLatestVersionAsync (FeedUrl, cachedPackage.PackageId, includePrerelease: include);
 				cachedPackage.LatestAvailableVersion = latestVersion;
 				cachedPackage.HasNewerVersionAvailable = IsNewerVersionAvailable (cachedPackage.Version, latestVersion);
 				}
@@ -1005,10 +1047,23 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 			}
 		}
 
-	private async Task<DriverPackageInfo> InspectCachedPackageAsync (CachedPackageInfoViewModel cachedPackage)
+	private Task<DriverPackageInfo?> InspectCachedPackageAsync (CachedPackageInfoViewModel cachedPackage)
 		{
 		var extractDirectory = Path.Combine (extractedPackageDirectory, cachedPackage.PackageId, cachedPackage.Version);
-		return await packageInspectionService.InspectPackageAsync (cachedPackage.PackageId, cachedPackage.Version, cachedPackage.Model.PackageArchivePath, extractDirectory);
+		return TryInspectPackageAsync (cachedPackage.PackageId, cachedPackage.Version, cachedPackage.Model.PackageArchivePath, extractDirectory);
+		}
+
+	private async Task<DriverPackageInfo?> TryInspectPackageAsync (string packageId, string version, string archive, string directory)
+		{
+		try
+			{
+			return await packageInspectionService.InspectPackageAsync (packageId, version, archive, directory);
+			}
+		catch (Exception exception) when (exception is IOException or InvalidOperationException or UnauthorizedAccessException)
+			{
+			SetStatus ($"Could not inspect {packageId} {version}: {exception.Message}", isError: true);
+			return null;
+			}
 		}
 
 	private void RestoreLastUsedProcessorSelection ()

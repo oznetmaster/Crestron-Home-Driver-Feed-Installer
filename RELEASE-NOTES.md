@@ -1,12 +1,7 @@
-# Crestron Home Driver Feed Installer 1.0.9
+# Crestron Home Driver Feed Installer 1.1.0
 
-This patch updates the Windows installer's security dependencies and corrects its runtime detection and version information.
+Select **Include prerelease** to find and stage beta and release-candidate Crestron Home driver packages. The search can show a stable release and a prerelease for the same driver. Update checks follow the same option.
 
-- Upgrade SSH.NET to the official upstream 2026.0.0 release, which includes security fixes. Driver packages continue to upload over SFTP.
-- Update the PKCS dependency to 10.0.13 and require the x64 .NET 10 Desktop Runtime 10.0.14 or a later compatible .NET 10 patch. The bootstrapper installs the runtime when needed; Internet access is required for that download.
-- Align the application, MSI and bootstrapper at 1.0.9. Earlier public installers reported MSI/bootstrapper version 1.0.6 even when the application was newer.
-- Add release-build checks for version consistency, published dependencies and the compiled runtime prerequisite.
+The cache retains the latest downloaded version from each track. The installer matches the package version and payload against its manifest and checks the payload SHA-256 when declared.
 
-Download and run **Crestron Home Driver Feed Installer.exe** to update an existing installation. The installer retains its existing upgrade identities. This release does not change driver package discovery or the processor upload workflow.
-
-See the [changelog](https://github.com/oznetmaster/Crestron-Home-Driver-Feed-Installer/blob/master/CHANGELOG.md) for the full list of changes.
+Run **Crestron Home Driver Feed Installer.exe** to update a Windows installation. Use the **Manifest** and **README** views to review firmware and device requirements before you upload a driver to a processor.

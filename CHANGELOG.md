@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.0](https://github.com/oznetmaster/Crestron-Home-Driver-Feed-Installer/releases/tag/v1.1.0) - 2026-12-05
+
+- Add an **Include prerelease** option for NuGet searches and cached update checks.
+- Show the latest stable and prerelease versions separately and retain both tracks in the local cache.
+- Check a driver's publishing manifest against its selected version and payload. Verify the payload hash when the manifest supplies one.
+
 ## [1.0.9](https://github.com/oznetmaster/Crestron-Home-Driver-Feed-Installer/releases/tag/v1.0.9) - 2026-11-02
 
 - Update SSH.NET from 2025.1.0 to upstream 2026.0.0, including its SSH and SCP security fixes. The installer uses SSH.NET for SFTP uploads to Crestron Home processors.
